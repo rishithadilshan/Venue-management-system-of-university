@@ -1,0 +1,130 @@
+pipeline {
+    agent { label 'rootless-docker' }
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+
+    parameters {
+        string(
+            name: 'IMAGE_TAG',
+            defaultValue: 'build-2',
+            description: 'Docker image tag from successful Jenkins CI build'
+        )
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Check Deployment Environment') {
+            steps {
+                sh '''
+                    set -eu
+
+                    test -f /home/user/uvms-github/.env
+                    test -S "/run/user/$(id -u)/docker.sock"
+
+                    case "$IMAGE_TAG" in
+                        build-[0-9]*) ;;
+                        *)
+                            echo "Invalid image tag: $IMAGE_TAG"
+                            exit 1
+                            ;;
+                    esac
+
+                    echo "Deployment environment is ready."
+                '''
+            }
+        }
+
+        stage('Pull and Deploy UVMS') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-uvms',
+                        usernameVariable: 'DOCKERHUB_USER',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set +x
+                        set -eu
+
+                        unset DOCKER_CONTEXT
+                        export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+
+                        export DOCKER_CONFIG="$(mktemp -d)"
+                        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                        COMPOSE_FILE="$WORKSPACE/docker-compose.deploy.yml"
+                        ENV_FILE="/home/user/uvms-github/.env"
+
+                        FRONTEND="$DOCKERHUB_USER/uvms-frontend:$IMAGE_TAG"
+                        BACKEND="$DOCKERHUB_USER/uvms-backend:$IMAGE_TAG"
+
+                        # Check Compose configuration before deployment.
+                        /usr/bin/docker compose \
+                          -p uvms-github \
+                          --env-file "$ENV_FILE" \
+                          -f "$COMPOSE_FILE" \
+                          config --quiet
+
+                        # Login to Docker Hub.
+                        printf '%s' "$DOCKERHUB_TOKEN" | \
+                          /usr/bin/docker login \
+                          --username "$DOCKERHUB_USER" \
+                          --password-stdin
+
+                        # Download both images before changing containers.
+                        /usr/bin/docker pull "$FRONTEND"
+                        /usr/bin/docker pull "$BACKEND"
+
+                        # Update only the frontend and backend.
+                        # Do not recreate MongoDB.
+                        /usr/bin/docker compose \
+                          -p uvms-github \
+                          --env-file "$ENV_FILE" \
+                          -f "$COMPOSE_FILE" \
+                          up -d --no-deps --no-build backend frontend
+
+                        echo "UVMS containers updated."
+                    '''
+                }
+            }
+        }
+
+        stage('Check Deployment Health') {
+            steps {
+                sh '''
+                    set -eu
+
+                    curl --fail --silent --show-error \
+                      --retry 12 \
+                      --retry-delay 3 \
+                      --retry-connrefused \
+                      http://127.0.0.1:5000/api/health \
+                      | grep '"status":"ok"'
+
+                    echo "UVMS backend is healthy."
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'UVMS deployment completed successfully!'
+        }
+
+        failure {
+            echo 'UVMS deployment failed. Check the Console Output.'
+        }
+    }
+}
+
