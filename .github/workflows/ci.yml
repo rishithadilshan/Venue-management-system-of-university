@@ -5,21 +5,33 @@ on:
     branches:
       - main
       - integration/uvms-clean
+      - devops/jenkins-cicd
 
   pull_request:
     branches:
       - main
+      - integration/uvms-clean
+      - devops/jenkins-cicd
 
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: uvms-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+
+  # ==========================================
+  # JOB 1: Frontend Build and Validation
+  # ==========================================
 
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -40,9 +52,21 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      - name: Verify frontend build output
+        working-directory: frontend
+        run: |
+          test -f dist/index.html
+          echo "Frontend build completed successfully."
+
+
+  # ==========================================
+  # JOB 2: Backend Validation
+  # ==========================================
+
   backend:
     name: Backend Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -60,13 +84,25 @@ jobs:
         run: npm ci
 
       - name: Check backend JavaScript syntax
+        shell: bash
         run: |
+          set -euo pipefail
+
           find backend -path '*/node_modules' -prune -o \
-            -type f -name '*.js' -exec node --check {} \;
+            -type f -name '*.js' -print0 |
+          xargs -0 -r -n 1 node --check
+
+          echo "Backend syntax validation passed."
+
+
+  # ==========================================
+  # JOB 3: Docker Image Build and Validation
+  # ==========================================
 
   docker:
     name: Docker Image Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     needs:
       - frontend
@@ -76,8 +112,132 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Docker installation
+        run: |
+          docker --version
+          docker compose version
+
       - name: Build frontend Docker image
-        run: docker build -t uvms-frontend:ci ./frontend
+        run: |
+          docker build \
+            -t uvms-frontend:ci \
+            ./frontend
 
       - name: Build backend Docker image
-        run: docker build -t uvms-backend:ci ./backend
+        run: |
+          docker build \
+            -t uvms-backend:ci \
+            ./backend
+
+      - name: Validate frontend Docker image
+        run: |
+          docker run --rm \
+            --entrypoint nginx \
+            uvms-frontend:ci -v
+
+          docker run --rm \
+            --entrypoint test \
+            uvms-frontend:ci \
+            -f /usr/share/nginx/html/index.html
+
+      - name: Validate backend Docker image
+        run: |
+          docker run --rm \
+            --entrypoint node \
+            uvms-backend:ci --check server.js
+
+      - name: Verify Docker images
+        run: |
+          docker image inspect uvms-frontend:ci > /dev/null
+          docker image inspect uvms-backend:ci > /dev/null
+          docker images
+
+          echo "Both Docker images built successfully."
+
+
+  # ==========================================
+  # JOB 4: Deployment Configuration Validation
+  # ==========================================
+
+  deployment-config:
+    name: Deployment Configuration Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    needs:
+      - docker
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Docker Compose installation
+        run: docker compose version
+
+      - name: Validate deployment Docker Compose
+        env:
+          DOCKERHUB_USER: ci-validation
+          IMAGE_TAG: build-test
+          JWT_SECRET: ci-validation-only-not-for-production
+        run: |
+          docker compose \
+            -f docker-compose.deploy.yml \
+            config --quiet
+
+          echo "Deployment configuration is valid."
+
+      - name: Verify Jenkins pipeline files
+        run: |
+          test -s Jenkinsfile
+          test -s Jenkinsfile.cd
+
+          echo "Jenkins pipeline files are available."
+
+
+  # ==========================================
+  # JOB 5: Final CI Summary
+  # ==========================================
+
+  ci-summary:
+    name: CI Summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    needs:
+      - frontend
+      - backend
+      - docker
+      - deployment-config
+
+    steps:
+      - name: Display successful CI result
+        run: |
+          echo "========================================"
+          echo "UVMS CI Pipeline completed successfully!"
+          echo "========================================"
+          echo "Frontend build: PASSED"
+          echo "Backend syntax check: PASSED"
+          echo "Frontend Docker build: PASSED"
+          echo "Backend Docker build: PASSED"
+          echo "Deployment configuration: PASSED"
+          echo "Jenkins file availability: PASSED"
+          echo "========================================"
+
+      - name: Generate GitHub Actions summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          # UVMS CI Pipeline Results
+
+          | Validation | Status |
+          |---|---|
+          | Frontend Build | Passed |
+          | Backend Syntax Check | Passed |
+          | Frontend Docker Image | Passed |
+          | Backend Docker Image | Passed |
+          | Docker Compose Configuration | Passed |
+          | Jenkins File Availability | Passed |
+
+          All configured CI validation checks passed successfully.
+
+          Docker image publishing and deployment are managed by Jenkins.
+          EOF
