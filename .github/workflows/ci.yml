@@ -159,10 +159,49 @@ jobs:
   # JOB 4: Deployment Configuration Validation
   # ==========================================
 
-  deployment-config:
-    name: Deployment Configuration Check
+      ci-summary:
+    name: CI Summary
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
+    needs:
+      - frontend
+      - backend
+      - docker
+      - deployment-config
+
+    if: ${{ always() && !cancelled() }}
+
+    steps:
+      - name: Generate CI summary
+        env:
+          FRONTEND: ${{ needs.frontend.result }}
+          BACKEND: ${{ needs.backend.result }}
+          DOCKER: ${{ needs.docker.result }}
+          DEPLOYMENT: ${{ needs.deployment-config.result }}
+        run: |
+          echo "# UVMS CI Pipeline Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Validation | Status |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Frontend Build | $FRONTEND |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Backend Check | $BACKEND |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Docker Image Build | $DOCKER |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Deployment Configuration | $DEPLOYMENT |" >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$FRONTEND" != "success" ||
+                "$BACKEND" != "success" ||
+                "$DOCKER" != "success" ]]; then
+            echo "CI validation failed."
+            exit 1
+          fi
+
+          if [[ "$DEPLOYMENT" != "success" &&
+                "$DEPLOYMENT" != "skipped" ]]; then
+            echo "Deployment configuration validation failed."
+            exit 1
+          fi
+
+          echo "All required CI checks passed successfully."
 
     needs:
       - docker
