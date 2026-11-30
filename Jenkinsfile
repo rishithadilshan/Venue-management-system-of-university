@@ -118,12 +118,23 @@ pipeline {
     }
 
     post {
-        success {
-            echo 'UVMS CI pipeline completed successfully!'
-        }
+    success {
+        echo 'UVMS CI pipeline completed successfully!'
 
-        failure {
-            echo 'UVMS CI pipeline failed. Check the Console Output.'
-        }
+        echo "Triggering deployment for build-${env.BUILD_NUMBER}"
+
+        build job: 'uvms-cd',
+            parameters: [
+                string(
+                    name: 'IMAGE_TAG',
+                    value: "build-${env.BUILD_NUMBER}"
+                )
+            ],
+            wait: false
+    }
+
+    failure {
+        echo 'UVMS CI pipeline failed. Check the Console Output.'
+    }
     }
 }
