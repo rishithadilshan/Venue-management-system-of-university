@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - integration/uvms-clean
+      - devops/jenkins-cicd
 
   pull_request:
     branches:
