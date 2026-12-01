@@ -8,7 +8,7 @@ services:
       MONGO_URI: mongodb://mongodb:27017/uvms
       JWT_SECRET: "uvms_development_secret_change_this_2026"
     ports:
-      - "5000:5000"
+      - "8082:5000"
     depends_on:
       - mongodb
 
