@@ -1,28 +1,40 @@
-variable "aws_region" {
-  description = "AWS deployment region"
+variable "location" {
+  description = "Azure region for deployment"
   type        = string
-  default     = "ap-south-1"
+  default     = "Central India"
+}
+
+variable "resource_group_name" {
+  description = "Azure resource group name"
+  type        = string
+  default     = "uvms-rg"
 }
 
 variable "project_name" {
-  description = "Project name"
+  description = "Project name used to name Azure resources"
   type        = string
   default     = "uvms"
 }
 
-variable "instance_type" {
-  description = "EC2 instance type"
+variable "vm_size" {
+  description = "Azure virtual machine size"
   type        = string
-  default     = "t3.small"
+  default     = "Standard_B2s"
 }
 
-variable "key_name" {
-  description = "Existing AWS EC2 key pair name"
+variable "admin_username" {
+  description = "Linux administrator username for the VM"
+  type        = string
+  default     = "azureuser"
+}
+
+variable "admin_ssh_public_key" {
+  description = "SSH public key installed on the VM"
   type        = string
 }
 
 variable "admin_cidr" {
-  description = "Public IP address allowed to access SSH"
+  description = "CIDR range allowed to connect to SSH"
   type        = string
 
   validation {
@@ -32,7 +44,12 @@ variable "admin_cidr" {
 }
 
 variable "root_volume_size" {
-  description = "EC2 root volume size in GB"
+  description = "Azure VM OS disk size in GB"
   type        = number
   default     = 20
+
+  validation {
+    condition     = var.root_volume_size >= 20
+    error_message = "The OS disk size must be at least 20 GB."
+  }
 }

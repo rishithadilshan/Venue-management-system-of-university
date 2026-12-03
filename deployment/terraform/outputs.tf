@@ -1,19 +1,14 @@
-output "instance_id" {
-  description = "EC2 instance ID"
-  value       = aws_instance.uvms_server.id
+output "vm_id" {
+  description = "Azure Linux VM resource ID"
+  value       = azurerm_linux_virtual_machine.uvms.id
 }
 
 output "public_ip" {
-  description = "EC2 public IP address"
-  value       = aws_instance.uvms_server.public_ip
-}
-
-output "public_dns" {
-  description = "EC2 public DNS"
-  value       = aws_instance.uvms_server.public_dns
+  description = "Azure VM public IP address"
+  value       = azurerm_public_ip.uvms.ip_address
 }
 
 output "ssh_command" {
-  description = "SSH connection command"
-  value       = "ssh ubuntu@${aws_instance.uvms_server.public_ip}"
+  description = "SSH command for connecting to the Azure VM"
+  value       = "ssh ${var.admin_username}@${azurerm_public_ip.uvms.ip_address}"
 }
