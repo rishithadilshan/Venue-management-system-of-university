@@ -29,36 +29,6 @@ resource "azurerm_public_ip" "uvms" {
   sku                 = "Standard"
 }
 
-resource "azurerm_network_security_group" "uvms" {
-  name                = "${var.project_name}-nsg"
-  location            = azurerm_resource_group.uvms.location
-  resource_group_name = azurerm_resource_group.uvms.name
-
-  security_rule {
-    name                       = "Allow-SSH"
-    priority                   = 100
-    direction                  = "Inbound"
-    access                     = "Allow"
-    protocol                   = "Tcp"
-    source_port_range          = "*"
-    destination_port_range     = "22"
-    source_address_prefix      = var.admin_cidr
-    destination_address_prefix = "*"
-  }
-
-  security_rule {
-    name                       = "Allow-HTTP"
-    priority                   = 110
-    direction                  = "Inbound"
-    access                     = "Allow"
-    protocol                   = "Tcp"
-    source_port_range          = "*"
-    destination_port_range     = "80"
-    source_address_prefix      = "*"
-    destination_address_prefix = "*"
-  }
-}
-
 resource "azurerm_subnet_network_security_group_association" "uvms" {
   subnet_id                 = azurerm_subnet.uvms.id
   network_security_group_id = azurerm_network_security_group.uvms.id
