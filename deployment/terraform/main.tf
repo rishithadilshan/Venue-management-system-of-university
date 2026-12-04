@@ -1,5 +1,5 @@
 # 1. Azure Resource Group
-resource "azurerm_linux_virtual_machine" "uvms" {
+resource "azurerm_resource_group" "uvms" {
   name     = var.resource_group_name
   location = var.location
 }
@@ -33,7 +33,7 @@ resource "azurerm_network_security_group" "uvms" {
     access                     = "Allow"
     protocol                   = "Tcp"
     source_port_range          = "*"
-    destination_port_range     = "80"
+    destination_port_range     = "8080"
     source_address_prefix      = "*"
     destination_address_prefix = "*"
   }
