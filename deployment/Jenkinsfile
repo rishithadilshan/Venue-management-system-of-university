@@ -1,0 +1,58 @@
+pipeline {
+
+    agent {
+        label 'rootless-docker'
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                echo 'Checking out deployment source code...'
+                checkout scm
+            }
+        }
+
+        stage('Environment Check') {
+            steps {
+                echo 'Checking Jenkins environment...'
+
+                sh '''
+                    echo "Current User:"
+                    whoami
+
+                    echo "Current Directory:"
+                    pwd
+
+                    echo "Git Version:"
+                    git --version
+
+                    echo "Docker Version:"
+                    docker --version
+                '''
+            }
+        }
+
+        stage('CD Pipeline Ready') {
+            steps {
+                echo 'UVMS CD pipeline is ready!'
+                echo 'Next: Terraform and Azure deployment.'
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'CD Pipeline executed successfully!'
+        }
+
+        failure {
+            echo 'CD Pipeline failed. Check the console output.'
+        }
+    }
+}
