@@ -76,7 +76,7 @@ pipeline {
 
                     def cidr = params.SSH_ALLOWED_CIDR?.trim()
 
-                    if (!(cidr ==~ /^([0-9]{1,3}\\.){3}[0-9]{1,3}\\/32$/)) {
+                    if (!(cidr ==~ /^([0-9]{1,3}\.){3}[0-9]{1,3}\/32$/)) {
                         error('Invalid SSH CIDR. Example: 203.94.10.20/32')
                     }
 
