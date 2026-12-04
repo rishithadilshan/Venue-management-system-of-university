@@ -15,6 +15,7 @@ pipeline {
     environment {
         VM_HOST = '172.198.59.91'
         REMOTE_DIR = '/opt/uvms'
+        IMAGE_TAG = "${params.IMAGE_TAG}"
     }
 
     options {
@@ -81,8 +82,8 @@ pipeline {
                     )
                 ]) {
 
-                    sh '''
-                        set -eu
+                    sh '''#!/usr/bin/env bash
+                        set -euo pipefail
                         set +x
 
                         echo "Connecting to Azure VM..."
