@@ -1,0 +1,41 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: uvms-mongo
+    restart: always
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - uvms-network
+
+  backend:
+    image: ${DOCKERHUB_USER}/uvms-backend:${IMAGE_TAG}
+    container_name: uvms-backend
+    restart: always
+    environment:
+      MONGO_URI: mongodb://mongo:27017/uvms
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 7d
+      CLIENT_URL: "*"
+    depends_on:
+      - mongo
+    networks:
+      - uvms-network
+
+  frontend:
+    image: ${DOCKERHUB_USER}/uvms-frontend:${IMAGE_TAG}
+    container_name: uvms-frontend
+    restart: always
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    networks:
+      - uvms-network
+
+volumes:
+  mongo-data:
+
+networks:
+  uvms-network:
+    driver: bridge

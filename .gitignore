@@ -5,3 +5,9 @@ node_modules/
 frontend/dist/
 *.log
 .DS_Store
+# Terraform
+deployment/terraform/terraform.tfvars
+deployment/terraform/*.tfstate
+deployment/terraform/*.tfstate.*
+deployment/terraform/.terraform/
+deployment/terraform/*.tfplan
