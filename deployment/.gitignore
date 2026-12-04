@@ -1,0 +1,9 @@
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/*.tfplan
+terraform/tfplan
+terraform/terraform.tfvars
+terraform/*.auto.tfvars
+.env
+.env.*
+terraform/plan.txt

@@ -1,32 +1,41 @@
-resource "azurerm_resource_group" "uvms" {
-  name     = var.resource_group_name
-  location = var.location
+data "azurerm_resource_group" "uvms" {
+  name = var.resource_group_name
+}
+
+locals {
+  location = data.azurerm_resource_group.uvms.location
 
   tags = {
-    Project = "UVMS"
+    Project   = "UVMS"
+    ManagedBy = "Terraform"
   }
 }
 
 resource "azurerm_virtual_network" "uvms" {
   name                = "${var.project_name}-vnet"
   address_space       = ["10.0.0.0/16"]
-  location            = azurerm_resource_group.uvms.location
-  resource_group_name = azurerm_resource_group.uvms.name
+  location            = local.location
+  resource_group_name = data.azurerm_resource_group.uvms.name
+  tags                = local.tags
 }
 
 resource "azurerm_subnet" "uvms" {
   name                 = "${var.project_name}-subnet"
-  resource_group_name  = azurerm_resource_group.uvms.name
+  resource_group_name  = data.azurerm_resource_group.uvms.name
   virtual_network_name = azurerm_virtual_network.uvms.name
   address_prefixes     = ["10.0.1.0/24"]
 }
 
 resource "azurerm_public_ip" "uvms" {
   name                = "${var.project_name}-public-ip"
-  location            = azurerm_resource_group.uvms.location
-  resource_group_name = azurerm_resource_group.uvms.name
+  location            = local.location
+  resource_group_name = data.azurerm_resource_group.uvms.name
   allocation_method   = "Static"
   sku                 = "Standard"
+<<<<<<< HEAD
+=======
+  tags                = local.tags
+>>>>>>> ec24eff (Introduced a new Docker Compose file for production deployment on Azure VM.)
 }
 
 resource "azurerm_subnet_network_security_group_association" "uvms" {
@@ -36,8 +45,9 @@ resource "azurerm_subnet_network_security_group_association" "uvms" {
 
 resource "azurerm_network_interface" "uvms" {
   name                = "${var.project_name}-nic"
-  location            = azurerm_resource_group.uvms.location
-  resource_group_name = azurerm_resource_group.uvms.name
+  location            = local.location
+  resource_group_name = data.azurerm_resource_group.uvms.name
+  tags                = local.tags
 
   ip_configuration {
     name                          = "primary"
@@ -50,8 +60,8 @@ resource "azurerm_network_interface" "uvms" {
 resource "azurerm_linux_virtual_machine" "uvms" {
   name                = "${var.project_name}-vm"
   computer_name       = "${var.project_name}-vm"
-  resource_group_name = azurerm_resource_group.uvms.name
-  location            = azurerm_resource_group.uvms.location
+  resource_group_name = data.azurerm_resource_group.uvms.name
+  location            = local.location
   size                = var.vm_size
   admin_username      = var.admin_username
 
@@ -76,34 +86,16 @@ resource "azurerm_linux_virtual_machine" "uvms" {
     version   = "latest"
   }
 
-  custom_data = base64encode(<<-EOF
-    #!/bin/bash
-    set -eux
+  custom_data = base64encode(templatefile("${path.module}/cloud-init.sh.tftpl", {
+    admin_username = var.admin_username
+  }))
 
-    apt-get update
-    apt-get install -y ca-certificates curl
+  tags = local.tags
 
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-      -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-
-    . /etc/os-release
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
-      > /etc/apt/sources.list.d/docker.list
-
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io \
-      docker-buildx-plugin docker-compose-plugin openssh-server
-
-    systemctl enable --now docker
-    systemctl enable --now ssh
-    usermod -aG docker ${var.admin_username}
-  EOF
-  )
-
-  tags = {
-    Project = "UVMS"
+  lifecycle {
+    # cloud-init only runs on first boot. Changing custom_data would force the
+    # VM (and the database volume on it) to be destroyed and recreated.
+    ignore_changes = [custom_data]
   }
 
   depends_on = [

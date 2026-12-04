@@ -1,10 +1,12 @@
 resource "azurerm_network_security_group" "uvms" {
   name                = "${var.project_name}-nsg"
-  location            = azurerm_resource_group.uvms.location
-  resource_group_name = azurerm_resource_group.uvms.name
+  location            = local.location
+  resource_group_name = data.azurerm_resource_group.uvms.name
+  tags                = local.tags
 
+  # SSH only from the Jenkins egress IP.
   security_rule {
-    name                       = "Allow-SSH"
+    name                       = "Allow-SSH-From-Admin"
     priority                   = 100
     direction                  = "Inbound"
     access                     = "Allow"
@@ -15,6 +17,8 @@ resource "azurerm_network_security_group" "uvms" {
     destination_address_prefix = "*"
   }
 
+  # The application (nginx container). MongoDB and the Node API are never
+  # published on the host, so no other inbound port is opened.
   security_rule {
     name                       = "Allow-HTTP"
     priority                   = 110
@@ -23,18 +27,6 @@ resource "azurerm_network_security_group" "uvms" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "80"
-    source_address_prefix      = "*"
-    destination_address_prefix = "*"
-  }
-
-  security_rule {
-    name                       = "Allow-Outbound"
-    priority                   = 100
-    direction                  = "Outbound"
-    access                     = "Allow"
-    protocol                   = "*"
-    source_port_range          = "*"
-    destination_port_range     = "*"
     source_address_prefix      = "*"
     destination_address_prefix = "*"
   }

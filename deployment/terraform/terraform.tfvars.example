@@ -1,0 +1,8 @@
+# Optional. The Jenkins pipeline passes these values itself, so you only need
+# this file for running Terraform by hand. Copy to terraform.tfvars (git-ignored).
+resource_group_name  = "uvms-rg"
+project_name         = "uvms"
+vm_size              = "Standard_B2s"
+admin_username       = "azureuser"
+admin_cidr           = "203.0.113.10/32" # your public IP followed by /32
+admin_ssh_public_key = "ssh-ed25519 AAAA... uvms-jenkins"

@@ -8,7 +8,12 @@ output "public_ip" {
   value       = azurerm_public_ip.uvms.ip_address
 }
 
+output "app_url" {
+  description = "URL of the deployed application"
+  value       = "http://${azurerm_public_ip.uvms.ip_address}/"
+}
+
 output "ssh_command" {
-  description = "SSH command for connecting to the Azure VM"
+  description = "SSH command for connecting to the Azure VM (from an allowed IP)"
   value       = "ssh ${var.admin_username}@${azurerm_public_ip.uvms.ip_address}"
 }

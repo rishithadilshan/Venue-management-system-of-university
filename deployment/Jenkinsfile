@@ -1,34 +1,78 @@
+// UVMS Continuous Deployment: Terraform (Azure VM) + Docker Compose.
+// Job type: Pipeline from SCM, Script Path = deployment/Jenkinsfile
+// The CI pipeline in the repository root Jenkinsfile is unrelated and unchanged.
+
+// Credentials created by deployment/scripts/azure-bootstrap.sh (see README).
+def withAzure(Closure body) {
+    withCredentials([
+        usernamePassword(
+            credentialsId: 'azure-service-principal',
+            usernameVariable: 'ARM_CLIENT_ID',
+            passwordVariable: 'ARM_CLIENT_SECRET'
+        ),
+        string(credentialsId: 'azure-tenant-id', variable: 'ARM_TENANT_ID'),
+        string(credentialsId: 'azure-subscription-id', variable: 'ARM_SUBSCRIPTION_ID'),
+        string(credentialsId: 'uvms-tfstate-storage-account', variable: 'TFSTATE_STORAGE_ACCOUNT'),
+        sshUserPrivateKey(
+            credentialsId: 'uvms-azure-ssh-key',
+            keyFileVariable: 'SSH_KEY',
+            usernameVariable: 'SSH_USERNAME'
+        )
+    ]) {
+        body()
+    }
+}
+
 pipeline {
     agent any
 
     options {
         timestamps()
         disableConcurrentBuilds()
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    // Works without a public Jenkins URL. Replace with a GitHub webhook if Jenkins
+    // is reachable from the internet (then remove this trigger).
+    triggers {
+        pollSCM('H/5 * * * *')
     }
 
     parameters {
-        string(
-            name: 'AZURE_LOCATION',
-            defaultValue: 'Central India',
-            description: 'Azure region'
+        choice(
+            name: 'ACTION',
+            choices: ['deploy', 'infra-only', 'plan-only', 'destroy'],
+            description: 'deploy = infrastructure + application | infra-only = Terraform only | plan-only = show the plan, change nothing | destroy = delete the Azure resources'
         )
-
         string(
             name: 'AZURE_RESOURCE_GROUP_NAME',
             defaultValue: 'uvms-rg',
-            description: 'Azure resource group name'
+            description: 'Resource group created by azure-bootstrap.sh'
         )
-
+        string(
+            name: 'VM_SIZE',
+            defaultValue: 'Standard_B2s',
+            description: 'Azure VM size (must be available to your subscription in the bootstrap region)'
+        )
         string(
             name: 'SSH_ALLOWED_CIDR',
             defaultValue: '',
-            description: 'Jenkins public IP allowed to SSH, followed by /32'
+            description: 'Leave empty to auto-detect this Jenkins agent\'s public IP (/32)'
+        )
+        booleanParam(
+            name: 'SEED_DATABASE',
+            defaultValue: false,
+            description: 'Run the application seed script (venues, time slots, DEMO accounts with default passwords). First deployment only.'
         )
     }
 
     environment {
-        TF_DIR = 'deployment/terraform'
-        DEPLOY_SCRIPT = 'deployment/scripts/deploy.sh'
+        TF_DIR              = 'deployment/terraform'
+        TFSTATE_RG          = 'uvms-tfstate-rg'
+        TFSTATE_CONTAINER   = 'tfstate'
+        TFSTATE_KEY         = 'uvms.tfstate'
+        TF_IN_AUTOMATION    = 'true'
+        TF_INPUT            = '0'
     }
 
     stages {
@@ -41,31 +85,37 @@ pipeline {
         stage('Verify Tools') {
             steps {
                 sh '''
+                    set +x
                     set -eu
-                    terraform -version
-                    for tool in ssh scp curl tar; do
+                    for tool in terraform ssh scp ssh-keygen curl tar; do
                         command -v "$tool" >/dev/null || {
-                            echo "Required tool missing: $tool"
+                            echo "Required tool missing on this Jenkins agent: $tool"
                             exit 1
                         }
                     done
+                    terraform version
                 '''
             }
         }
 
         stage('Terraform Init') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'azure-service-principal',
-                        usernameVariable: 'ARM_CLIENT_ID',
-                        passwordVariable: 'ARM_CLIENT_SECRET'
-                    ),
-                    string(credentialsId: 'azure-tenant-id', variable: 'ARM_TENANT_ID'),
-                    string(credentialsId: 'azure-subscription-id', variable: 'ARM_SUBSCRIPTION_ID')
-                ]) {
-                    dir("${TF_DIR}") {
-                        sh 'terraform init -input=false'
+                timeout(time: 10, unit: 'MINUTES') {
+                    script {
+                        withAzure {
+                            dir(env.TF_DIR) {
+                                sh '''
+                                    set +x
+                                    set -eu
+                                    terraform init -input=false -reconfigure \
+                                        -backend-config="resource_group_name=$TFSTATE_RG" \
+                                        -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+                                        -backend-config="container_name=$TFSTATE_CONTAINER" \
+                                        -backend-config="key=$TFSTATE_KEY" \
+                                        -backend-config="use_azuread_auth=true"
+                                '''
+                            }
+                        }
                     }
                 }
             }
@@ -73,142 +123,185 @@ pipeline {
 
         stage('Terraform Validate') {
             steps {
-                dir("${TF_DIR}") {
-                    sh '''
-                        terraform fmt -check -recursive
-                        terraform validate
-                    '''
+                dir(env.TF_DIR) {
+                    sh 'terraform validate'
+                    script {
+                        def fmt = sh(returnStatus: true, script: 'terraform fmt -check -recursive')
+                        if (fmt != 0) {
+                            unstable('terraform fmt found unformatted files (run "terraform fmt -recursive" locally).')
+                        }
+                    }
                 }
             }
         }
 
         stage('Terraform Plan') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'azure-service-principal',
-                        usernameVariable: 'ARM_CLIENT_ID',
-                        passwordVariable: 'ARM_CLIENT_SECRET'
-                    ),
-                    string(credentialsId: 'azure-tenant-id', variable: 'ARM_TENANT_ID'),
-                    string(credentialsId: 'azure-subscription-id', variable: 'ARM_SUBSCRIPTION_ID'),
-                    string(credentialsId: 'uvms-azure-ssh-public-key', variable: 'SSH_PUBLIC_KEY'),
-                    sshUserPrivateKey(
-                        credentialsId: 'uvms-azure-ssh-key',
-                        keyFileVariable: 'SSH_KEY',
-                        usernameVariable: 'SSH_USERNAME'
-                    )
-                ]) {
-                    dir("${TF_DIR}") {
-                        sh '''
-                            set -eu
-                            test -n "$SSH_ALLOWED_CIDR" || {
-                                echo "Set SSH_ALLOWED_CIDR to Jenkins's public IP with /32."
-                                exit 2
+                timeout(time: 15, unit: 'MINUTES') {
+                    script {
+                        int rc = 1
+                        withAzure {
+                            dir(env.TF_DIR) {
+                                rc = sh(returnStatus: true, script: '''
+                                    set +x
+                                    set -u
+
+                                    CIDR="${SSH_ALLOWED_CIDR:-}"
+                                    if [ -z "$CIDR" ]; then
+                                        IP="$(curl -fsS --max-time 10 https://api.ipify.org || true)"
+                                        echo "$IP" | grep -Eq '^[0-9]{1,3}(\\.[0-9]{1,3}){3}$' || {
+                                            echo "Could not detect this agent's public IP. Set SSH_ALLOWED_CIDR (x.x.x.x/32)." >&2
+                                            exit 3
+                                        }
+                                        CIDR="$IP/32"
+                                    fi
+                                    echo "SSH will be allowed from: $CIDR"
+
+                                    export TF_VAR_admin_cidr="$CIDR"
+                                    export TF_VAR_admin_username="$SSH_USERNAME"
+                                    export TF_VAR_admin_ssh_public_key="$(ssh-keygen -y -f "$SSH_KEY")"
+                                    export TF_VAR_resource_group_name="$AZURE_RESOURCE_GROUP_NAME"
+                                    export TF_VAR_vm_size="$VM_SIZE"
+
+                                    DESTROY_FLAG=""
+                                    [ "$ACTION" = "destroy" ] && DESTROY_FLAG="-destroy"
+
+                                    set +e
+                                    terraform plan -input=false -no-color -detailed-exitcode $DESTROY_FLAG -out=tfplan
+                                    rc=$?
+                                    set -e
+
+                                    # Render the plan as text so the destroy check below cannot silently fail.
+                                    if [ "$rc" -eq 2 ]; then
+                                        terraform show -no-color tfplan > plan.txt || exit 4
+                                    fi
+                                    exit "$rc"
+                                ''')
                             }
+                        }
+                        // 0 = no changes, 2 = changes present, anything else = failure
+                        if (rc != 0 && rc != 2) {
+                            error("Terraform plan failed (exit code ${rc}).")
+                        }
+                        env.TF_CHANGES = (rc == 2) ? 'true' : 'false'
 
-                            export TF_VAR_admin_ssh_public_key="$SSH_PUBLIC_KEY"
-
-                            terraform plan \
-                                -input=false \
-                                -var="location=${AZURE_LOCATION}" \
-                                -var="resource_group_name=${AZURE_RESOURCE_GROUP_NAME}" \
-                                -var="admin_username=${SSH_USERNAME}" \
-                                -var="admin_cidr=${SSH_ALLOWED_CIDR}" \
-                                -out=tfplan
-                        '''
+                        env.TF_HAS_DESTROY = 'false'
+                        if (rc == 2) {
+                            def d = sh(
+                                returnStatus: true,
+                                script: "grep -Eq 'will be destroyed|must be replaced' ${env.TF_DIR}/plan.txt"
+                            )
+                            env.TF_HAS_DESTROY = (d == 0) ? 'true' : 'false'
+                        }
+                        echo "Infrastructure changes: ${env.TF_CHANGES} (includes destroy/replace: ${env.TF_HAS_DESTROY})"
                     }
+                }
+            }
+        }
+
+        stage('Approve Destructive Change') {
+            when {
+                expression {
+                    env.TF_CHANGES == 'true' &&
+                    params.ACTION != 'plan-only' &&
+                    (params.ACTION == 'destroy' || env.TF_HAS_DESTROY == 'true')
+                }
+            }
+            steps {
+                timeout(time: 30, unit: 'MINUTES') {
+                    input message: 'The plan destroys or replaces Azure resources (see the Terraform Plan stage). Apply it?',
+                          ok: 'Apply'
                 }
             }
         }
 
         stage('Terraform Apply') {
+            when {
+                expression { env.TF_CHANGES == 'true' && params.ACTION != 'plan-only' }
+            }
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'azure-service-principal',
-                        usernameVariable: 'ARM_CLIENT_ID',
-                        passwordVariable: 'ARM_CLIENT_SECRET'
-                    ),
-                    string(credentialsId: 'azure-tenant-id', variable: 'ARM_TENANT_ID'),
-                    string(credentialsId: 'azure-subscription-id', variable: 'ARM_SUBSCRIPTION_ID')
-                ]) {
-                    dir("${TF_DIR}") {
-                        sh 'terraform apply -input=false -auto-approve tfplan'
+                timeout(time: 30, unit: 'MINUTES') {
+                    script {
+                        withAzure {
+                            dir(env.TF_DIR) {
+                                sh '''
+                                    set +x
+                                    set -eu
+                                    terraform apply -input=false -no-color tfplan
+                                '''
+                            }
+                        }
                     }
                 }
             }
         }
 
-        stage('Get Azure VM IP') {
+        stage('Read Infrastructure Outputs') {
+            when {
+                expression { params.ACTION == 'deploy' || params.ACTION == 'infra-only' }
+            }
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'azure-service-principal',
-                        usernameVariable: 'ARM_CLIENT_ID',
-                        passwordVariable: 'ARM_CLIENT_SECRET'
-                    ),
-                    string(credentialsId: 'azure-tenant-id', variable: 'ARM_TENANT_ID'),
-                    string(credentialsId: 'azure-subscription-id', variable: 'ARM_SUBSCRIPTION_ID')
-                ]) {
-                    dir("${TF_DIR}") {
-                        script {
+                script {
+                    withAzure {
+                        dir(env.TF_DIR) {
                             env.AZURE_VM_IP = sh(
-                                script: 'terraform output -raw public_ip',
+                                script: 'set +x; terraform output -raw public_ip',
                                 returnStdout: true
                             ).trim()
                         }
                     }
-                    echo "Azure VM IP: ${env.AZURE_VM_IP}"
+                    echo "Azure VM public IP: ${env.AZURE_VM_IP}"
                 }
             }
         }
 
         stage('Deploy Application') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
             steps {
-                withCredentials([
-                    sshUserPrivateKey(
-                        credentialsId: 'uvms-azure-ssh-key',
-                        keyFileVariable: 'SSH_KEY',
-                        usernameVariable: 'SSH_USERNAME'
-                    )
-                ]) {
-                    sh '''
-                        chmod +x "$DEPLOY_SCRIPT"
-                        "$DEPLOY_SCRIPT" "$AZURE_VM_IP" "$SSH_KEY" "$SSH_USERNAME"
-                    '''
+                timeout(time: 30, unit: 'MINUTES') {
+                    script {
+                        withAzure {
+                            sh '''
+                                set +x
+                                set -eu
+                                chmod +x deployment/scripts/*.sh
+                                deployment/scripts/deploy.sh "$AZURE_VM_IP" "$SSH_KEY" "$SSH_USERNAME" "$SEED_DATABASE"
+                            '''
+                        }
+                    }
                 }
             }
         }
 
-        stage('Application Health Check') {
+        stage('Health Check') {
+            when {
+                expression { params.ACTION == 'deploy' }
+            }
             steps {
-                sh '''
-                    for attempt in $(seq 1 30); do
-                        if curl -fsS --max-time 5 "http://${AZURE_VM_IP}/" >/dev/null; then
-                            echo "UVMS is responding."
-                            exit 0
-                        fi
-                        echo "Waiting for UVMS..."
-                        sleep 10
-                    done
-
-                    echo "Application health check failed."
-                    exit 1
-                '''
+                timeout(time: 10, unit: 'MINUTES') {
+                    sh 'deployment/scripts/health-check.sh "$AZURE_VM_IP" 30'
+                }
             }
         }
     }
 
     post {
         success {
-            echo "UVMS deployment succeeded: http://${env.AZURE_VM_IP}/"
+            script {
+                if (params.ACTION == 'deploy') {
+                    echo "UVMS is live: http://${env.AZURE_VM_IP}/"
+                } else {
+                    echo "Pipeline finished (ACTION=${params.ACTION})."
+                }
+            }
         }
         failure {
-            echo 'UVMS deployment failed. Check the Jenkins console output.'
+            echo 'UVMS deployment failed. Check the stage logs above (README: Troubleshooting).'
         }
-        always {
-            echo 'Deployment pipeline finished.'
+        cleanup {
+            sh 'rm -f deployment/terraform/tfplan deployment/terraform/plan.txt'
         }
     }
 }
