@@ -1,5 +1,5 @@
 # 1. Azure Resource Group
-resource "azurerm_resource_group" "uvms" {
+resource "azurerm_linux_virtual_machine" "uvms" {
   name     = var.resource_group_name
   location = var.location
 }
@@ -85,7 +85,7 @@ resource "azurerm_linux_virtual_machine" "uvms" {
   name                = var.vm_name
   resource_group_name = azurerm_resource_group.uvms.name
   location            = azurerm_resource_group.uvms.location
-  size                = "Standard_B2s"
+  size                = "Standard_B2ls_v2"
   admin_username      = var.admin_username
 
   network_interface_ids = [

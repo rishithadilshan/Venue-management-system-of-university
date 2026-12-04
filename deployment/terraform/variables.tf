@@ -6,7 +6,7 @@ variable "subscription_id" {
 variable "location" {
   description = "Azure region"
   type        = string
-  default     = "Southeast Asia"
+  default     = "India South Central"
 }
 
 variable "resource_group_name" {
