@@ -15,7 +15,6 @@ pipeline {
     environment {
         VM_HOST = '172.198.59.91'
         REMOTE_DIR = '/opt/uvms'
-        IMAGE_TAG = "${params.IMAGE_TAG}"
     }
 
     options {
@@ -25,12 +24,20 @@ pipeline {
 
     stages {
 
+        // ==========================================
+        // 1. CHECKOUT
+        // ==========================================
+
         stage('Checkout') {
             steps {
                 echo 'Checking out deployment source code...'
                 checkout scm
             }
         }
+
+        // ==========================================
+        // 2. VALIDATE PARAMETERS
+        // ==========================================
 
         stage('Validate Parameters') {
             steps {
@@ -48,6 +55,10 @@ pipeline {
             }
         }
 
+        // ==========================================
+        // 3. CHECK JENKINS ENVIRONMENT
+        // ==========================================
+
         stage('Check Jenkins Environment') {
             steps {
                 sh '''
@@ -61,81 +72,108 @@ pipeline {
             }
         }
 
+        // ==========================================
+        // 4. DEPLOY TO AZURE VM
+        // ==========================================
+
         stage('Deploy to Azure VM') {
             steps {
-                withCredentials([
-                    sshUserPrivateKey(
-                        credentialsId: 'azure-vm-ssh',
-                        keyFileVariable: 'SSH_KEY',
-                        usernameVariable: 'SSH_USER'
-                    ),
 
-                    usernamePassword(
-                        credentialsId: 'dockerhub-uvms',
-                        usernameVariable: 'DOCKERHUB_USER',
-                        passwordVariable: 'DOCKERHUB_TOKEN'
-                    ),
+                withEnv(["IMAGE_TAG=${params.IMAGE_TAG}"]) {
 
-                    string(
-                        credentialsId: 'uvms-jwt-secret',
-                        variable: 'JWT_SECRET'
-                    )
-                ]) {
+                    withCredentials([
 
-                    sh '''#!/usr/bin/env bash
-                        set -euo pipefail
-                        set +x
+                        sshUserPrivateKey(
+                            credentialsId: 'azure-vm-ssh',
+                            keyFileVariable: 'SSH_KEY',
+                            usernameVariable: 'SSH_USER'
+                        ),
 
-                        echo "Connecting to Azure VM..."
+                        usernamePassword(
+                            credentialsId: 'dockerhub-uvms',
+                            usernameVariable: 'DOCKERHUB_USER',
+                            passwordVariable: 'DOCKERHUB_TOKEN'
+                        ),
 
-                        ssh -i "$SSH_KEY" \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=accept-new \
-                            "$SSH_USER@$VM_HOST" \
-                            "mkdir -p $REMOTE_DIR"
+                        string(
+                            credentialsId: 'uvms-jwt-secret',
+                            variable: 'JWT_SECRET'
+                        )
 
-                        echo "Transferring Docker Compose file..."
+                    ]) {
 
-                        scp -i "$SSH_KEY" \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=accept-new \
-                            deployment/docker-compose.prod.yml \
-                            "$SSH_USER@$VM_HOST:$REMOTE_DIR/docker-compose.prod.yml"
+                        sh '''#!/usr/bin/env bash
 
-                        echo "Creating production environment file..."
+                            set -euo pipefail
+                            set +x
 
-                        printf 'DOCKERHUB_USER=%s\\nIMAGE_TAG=%s\\nJWT_SECRET=%s\\n' \
-                            "$DOCKERHUB_USER" \
-                            "$IMAGE_TAG" \
-                            "$JWT_SECRET" |
-                        ssh -i "$SSH_KEY" \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=accept-new \
-                            "$SSH_USER@$VM_HOST" \
-                            "umask 077 && cat > $REMOTE_DIR/.env"
+                            echo "Connecting to Azure VM..."
 
-                        echo "Logging into Docker Hub and deploying..."
+                            ssh -i "$SSH_KEY" \
+                                -o BatchMode=yes \
+                                -o StrictHostKeyChecking=accept-new \
+                                "$SSH_USER@$VM_HOST" \
+                                "mkdir -p $REMOTE_DIR"
 
-printf '%s' "$DOCKERHUB_TOKEN" |
-ssh -i "$SSH_KEY" \
-    -o BatchMode=yes \
-    -o StrictHostKeyChecking=accept-new \
-    "$SSH_USER@$VM_HOST" \
-    "set -e; trap 'docker logout >/dev/null 2>&1 || true' EXIT; docker login --username '$DOCKERHUB_USER' --password-stdin; cd '$REMOTE_DIR'; docker compose --env-file .env -f docker-compose.prod.yml pull; docker compose --env-file .env -f docker-compose.prod.yml up -d --remove-orphans"
-                        echo "Deployment commands completed."
-                    '''
+                            echo "Transferring Docker Compose file..."
+
+                            scp -i "$SSH_KEY" \
+                                -o BatchMode=yes \
+                                -o StrictHostKeyChecking=accept-new \
+                                deployment/docker-compose.prod.yml \
+                                "$SSH_USER@$VM_HOST:$REMOTE_DIR/docker-compose.prod.yml"
+
+                            echo "Creating production environment file..."
+
+                            printf 'DOCKERHUB_USER=%s\\nIMAGE_TAG=%s\\nJWT_SECRET=%s\\n' \
+                                "$DOCKERHUB_USER" \
+                                "$IMAGE_TAG" \
+                                "$JWT_SECRET" |
+                            ssh -i "$SSH_KEY" \
+                                -o BatchMode=yes \
+                                -o StrictHostKeyChecking=accept-new \
+                                "$SSH_USER@$VM_HOST" \
+                                "umask 077 && cat > $REMOTE_DIR/.env"
+
+                            echo "Checking production environment file..."
+
+                            ssh -i "$SSH_KEY" \
+                                -o BatchMode=yes \
+                                -o StrictHostKeyChecking=accept-new \
+                                "$SSH_USER@$VM_HOST" \
+                                "test -s $REMOTE_DIR/.env && grep -q '^DOCKERHUB_USER=' $REMOTE_DIR/.env && grep -q '^IMAGE_TAG=' $REMOTE_DIR/.env && grep -q '^JWT_SECRET=' $REMOTE_DIR/.env"
+
+                            echo "Logging into Docker Hub and deploying..."
+
+                            printf '%s' "$DOCKERHUB_TOKEN" |
+                            ssh -i "$SSH_KEY" \
+                                -o BatchMode=yes \
+                                -o StrictHostKeyChecking=accept-new \
+                                "$SSH_USER@$VM_HOST" \
+                                "set -e; trap 'docker logout >/dev/null 2>&1 || true' EXIT; docker login --username '$DOCKERHUB_USER' --password-stdin; cd '$REMOTE_DIR'; docker compose --env-file .env -f docker-compose.prod.yml pull; docker compose --env-file .env -f docker-compose.prod.yml up -d --remove-orphans"
+
+                            echo "Deployment commands completed."
+                        '''
+                    }
                 }
             }
         }
 
+        // ==========================================
+        // 5. VERIFY DEPLOYMENT
+        // ==========================================
+
         stage('Verify Deployment') {
             steps {
+
                 withCredentials([
+
                     sshUserPrivateKey(
                         credentialsId: 'azure-vm-ssh',
                         keyFileVariable: 'SSH_KEY',
                         usernameVariable: 'SSH_USER'
                     )
+
                 ]) {
 
                     sh '''
@@ -164,7 +202,12 @@ ssh -i "$SSH_KEY" \
         }
     }
 
+    // ==========================================
+    // 6. PIPELINE RESULT
+    // ==========================================
+
     post {
+
         success {
             echo 'UVMS CD pipeline completed successfully!'
             echo 'Application URL: http://172.198.59.91:8080'
