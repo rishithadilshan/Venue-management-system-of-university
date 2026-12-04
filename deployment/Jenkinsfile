@@ -4,6 +4,19 @@ pipeline {
         label 'rootless-docker'
     }
 
+    parameters {
+        string(
+            name: 'IMAGE_TAG',
+            defaultValue: '',
+            description: 'Docker image tag received from CI pipeline'
+        )
+    }
+
+    environment {
+        VM_HOST = '172.198.59.91'
+        REMOTE_DIR = '/opt/uvms'
+    }
+
     options {
         timestamps()
         disableConcurrentBuilds()
@@ -18,41 +31,146 @@ pipeline {
             }
         }
 
-        stage('Environment Check') {
+        stage('Validate Parameters') {
             steps {
-                echo 'Checking Jenkins environment...'
+                script {
+                    if (!params.IMAGE_TAG?.trim()) {
+                        error 'IMAGE_TAG is missing!'
+                    }
 
+                    if (!(params.IMAGE_TAG ==~ /[A-Za-z0-9_.-]+/)) {
+                        error 'Invalid IMAGE_TAG format!'
+                    }
+                }
+
+                echo "Deploying image tag: ${params.IMAGE_TAG}"
+            }
+        }
+
+        stage('Check Jenkins Environment') {
+            steps {
                 sh '''
-                    echo "Current User:"
+                    echo "Checking Jenkins environment..."
+
                     whoami
-
-                    echo "Current Directory:"
-                    pwd
-
-                    echo "Git Version:"
-                    git --version
-
-                    echo "Docker Version:"
+                    ssh -V
+                    command -v scp
                     docker --version
                 '''
             }
         }
 
-        stage('CD Pipeline Ready') {
+        stage('Deploy to Azure VM') {
             steps {
-                echo 'UVMS CD pipeline is ready!'
-                echo 'Next: Terraform and Azure deployment.'
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'azure-vm-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    ),
+
+                    usernamePassword(
+                        credentialsId: 'dockerhub-uvms',
+                        usernameVariable: 'DOCKERHUB_USER',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    ),
+
+                    string(
+                        credentialsId: 'uvms-jwt-secret',
+                        variable: 'JWT_SECRET'
+                    )
+                ]) {
+
+                    sh '''
+                        set -eu
+                        set +x
+
+                        echo "Connecting to Azure VM..."
+
+                        ssh -i "$SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$VM_HOST" \
+                            "mkdir -p $REMOTE_DIR"
+
+                        echo "Transferring Docker Compose file..."
+
+                        scp -i "$SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            deployment/docker-compose.prod.yml \
+                            "$SSH_USER@$VM_HOST:$REMOTE_DIR/docker-compose.prod.yml"
+
+                        echo "Creating production environment file..."
+
+                        printf 'DOCKERHUB_USER=%s\\nIMAGE_TAG=%s\\nJWT_SECRET=%s\\n' \
+                            "$DOCKERHUB_USER" \
+                            "$IMAGE_TAG" \
+                            "$JWT_SECRET" |
+                        ssh -i "$SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$VM_HOST" \
+                            "umask 077 && cat > $REMOTE_DIR/.env"
+
+                        echo "Logging into Docker Hub and deploying..."
+
+printf '%s' "$DOCKERHUB_TOKEN" |
+ssh -i "$SSH_KEY" \
+    -o BatchMode=yes \
+    -o StrictHostKeyChecking=accept-new \
+    "$SSH_USER@$VM_HOST" \
+    "set -e; trap 'docker logout >/dev/null 2>&1 || true' EXIT; docker login --username '$DOCKERHUB_USER' --password-stdin; cd '$REMOTE_DIR'; docker compose --env-file .env -f docker-compose.prod.yml pull; docker compose --env-file .env -f docker-compose.prod.yml up -d --remove-orphans"
+                        echo "Deployment commands completed."
+                    '''
+                }
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'azure-vm-ssh',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+
+                    sh '''
+                        set -eu
+
+                        echo "Checking running containers..."
+
+                        ssh -i "$SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$VM_HOST" \
+                            "docker compose --env-file $REMOTE_DIR/.env -f $REMOTE_DIR/docker-compose.prod.yml ps"
+
+                        echo "Checking frontend availability..."
+
+                        ssh -i "$SSH_KEY" \
+                            -o BatchMode=yes \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$VM_HOST" \
+                            "curl -fsS --retry 10 --retry-connrefused --retry-delay 3 http://127.0.0.1:8080/ >/dev/null"
+
+                        echo "UVMS deployment verification successful!"
+                    '''
+                }
             }
         }
     }
 
     post {
         success {
-            echo 'CD Pipeline executed successfully!'
+            echo 'UVMS CD pipeline completed successfully!'
+            echo 'Application URL: http://172.198.59.91:8080'
         }
 
         failure {
-            echo 'CD Pipeline failed. Check the console output.'
+            echo 'CD pipeline failed. Check the Jenkins console output.'
         }
     }
 }
