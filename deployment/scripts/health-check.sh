@@ -11,7 +11,7 @@ set -euo pipefail
 
 HOST="${1:?usage: $0 <host> [max-attempts]}"
 ATTEMPTS="${2:-30}"
-BASE="http://$HOST"
+BASE="http://$HOST:8080"
 
 status() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@" || echo 000; }
 

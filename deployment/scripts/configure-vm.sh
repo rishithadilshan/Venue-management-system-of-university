@@ -51,7 +51,7 @@ chmod 600 "$ENV_FILE"
 
 # CLIENT_URL follows the VM's public IP (not a secret); refresh it on every run.
 grep -v '^CLIENT_URL=' "$ENV_FILE" > "$ENV_FILE.tmp" || true
-echo "CLIENT_URL=http://$PUBLIC_IP" >> "$ENV_FILE.tmp"
+echo "CLIENT_URL=http://$PUBLIC_IP:8080" >> "$ENV_FILE.tmp"
 mv "$ENV_FILE.tmp" "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
