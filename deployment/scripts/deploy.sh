@@ -1,88 +1,119 @@
-#!/usr/bin/env bash
-# Runs on the JENKINS agent (called by the pipeline).
-#
-#   deploy.sh <azure-vm-host> <ssh-private-key> <remote-user> [seed:true|false]
-#
-# Packs the repository, uploads it over SSH and runs configure-vm.sh on the VM.
+#!/bin/bash
+
 set -euo pipefail
 
-if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage: $0 <azure-vm-host> <ssh-private-key> <remote-user> [seed:true|false]" >&2
-    exit 2
-fi
+VM_IP="${1:?Azure VM IP required}"
+SSH_KEY="${2:?SSH private key required}"
+SSH_USERNAME="${3:?SSH username required}"
 
-VM_HOST="$1"
-SSH_KEY="$2"
-REMOTE_USER="$3"
-SEED="${4:-false}"
+PROJECT_DIR="$(pwd)"
+ARCHIVE="/tmp/uvms-deployment.tar.gz"
 
-if [[ ! "$REMOTE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
-    echo "ERROR: Invalid Linux VM username: $REMOTE_USER" >&2
-    exit 2
-fi
-if [[ ! -r "$SSH_KEY" ]]; then
-    echo "ERROR: SSH private key is missing or unreadable: $SSH_KEY" >&2
-    exit 2
-fi
-
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
-ARCHIVE="$WORK_DIR/uvms-release.tar.gz"
-REMOTE_TMP="/tmp/uvms-deploy"
-
-# A fresh known_hosts per run: the VM can be recreated on the same IP, and the
-# NSG already limits who can reach port 22.
 SSH_OPTIONS=(
     -i "$SSH_KEY"
-    -o BatchMode=yes
-    -o IdentitiesOnly=yes
     -o StrictHostKeyChecking=accept-new
-    -o UserKnownHostsFile="$WORK_DIR/known_hosts"
     -o ConnectTimeout=10
-    -o ServerAliveInterval=15
 )
-remote() { ssh "${SSH_OPTIONS[@]}" "$REMOTE_USER@$VM_HOST" "$@"; }
 
-echo "Waiting for SSH on $VM_HOST..."
-CONNECTED=false
-for attempt in $(seq 1 30); do
-    if remote true 2>/dev/null; then CONNECTED=true; break; fi
-    sleep 10
-done
-if [[ "$CONNECTED" != true ]]; then
-    echo "ERROR: Could not connect to $VM_HOST over SSH." >&2
-    echo "       Check that the Jenkins public IP matches the NSG SSH rule." >&2
+echo "======================================"
+echo "       UVMS AZURE DEPLOYMENT"
+echo "======================================"
+
+echo "Azure VM: $VM_IP"
+
+# Check Docker Compose configuration
+
+if [[ ! -f "$PROJECT_DIR/docker-compose.yml" &&
+      ! -f "$PROJECT_DIR/compose.yaml" &&
+      ! -f "$PROJECT_DIR/compose.yml" ]]; then
+    echo "ERROR: Docker Compose file not found in repository root."
     exit 1
 fi
 
-echo "Waiting for cloud-init and Docker on the VM..."
-remote 'cloud-init status --wait >/dev/null 2>&1 || true
-        sudo systemctl is-active --quiet docker &&
-        sudo docker --version &&
-        sudo docker compose version'
+# Wait for SSH
 
-echo "Preparing release archive..."
-tar -czf "$ARCHIVE" \
-    -C "$REPO_ROOT" \
+echo "Waiting for SSH connection..."
+
+for attempt in $(seq 1 30); do
+    if ssh "${SSH_OPTIONS[@]}" \
+        "$SSH_USERNAME@$VM_IP" "echo SSH connected" 2>/dev/null; then
+        break
+    fi
+
+    if [[ "$attempt" -eq 30 ]]; then
+        echo "ERROR: Could not connect to Azure VM."
+        exit 1
+    fi
+
+    echo "Waiting for SSH... ($attempt/30)"
+    sleep 10
+done
+
+# Wait for cloud-init and Docker
+
+echo "Waiting for Docker installation..."
+
+ssh "${SSH_OPTIONS[@]}" "$SSH_USERNAME@$VM_IP" \
+    'sudo cloud-init status --wait && sudo docker compose version'
+
+# Create deployment archive
+
+echo "Creating deployment archive..."
+
+tar \
     --exclude='.git' \
     --exclude='node_modules' \
+    --exclude='*/node_modules' \
     --exclude='.env' \
-    --exclude='.env.*' \
-    --exclude='agent.jar' \
-    --exclude='deployment/terraform' \
-    --exclude='*.tfstate*' \
-    --exclude='*.tfplan' \
+    --exclude='*/.env' \
+    --exclude='.terraform' \
+    --exclude='*/.terraform' \
+    --exclude='terraform.tfstate' \
+    --exclude='terraform.tfstate.backup' \
     --exclude='tfplan' \
-    .
+    --exclude='*.pem' \
+    --exclude='*.key' \
+    -czf "$ARCHIVE" \
+    -C "$PROJECT_DIR" .
 
-echo "Uploading release..."
-remote "rm -rf '$REMOTE_TMP' && mkdir -p '$REMOTE_TMP'"
-scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$SCRIPT_DIR/configure-vm.sh" \
-    "$REMOTE_USER@$VM_HOST:$REMOTE_TMP/"
+# Create remote deployment directory
 
-echo "Starting UVMS on the VM..."
-remote "bash '$REMOTE_TMP/configure-vm.sh' '$VM_HOST' '$REMOTE_TMP/uvms-release.tar.gz' '$SEED'; rc=\$?; rm -rf '$REMOTE_TMP'; exit \$rc"
+ssh "${SSH_OPTIONS[@]}" "$SSH_USERNAME@$VM_IP" \
+    'sudo mkdir -p /opt/uvms &&
+     sudo chown -R "$USER":"$USER" /opt/uvms'
 
-echo "Deployment completed: http://$VM_HOST/"
+# Transfer archive
+
+echo "Transferring project to Azure VM..."
+
+scp "${SSH_OPTIONS[@]}" \
+    "$ARCHIVE" \
+    "$SSH_USERNAME@$VM_IP:/tmp/uvms-deployment.tar.gz"
+
+# Extract and deploy
+
+echo "Starting Docker Compose deployment..."
+
+ssh "${SSH_OPTIONS[@]}" "$SSH_USERNAME@$VM_IP" <<'REMOTE'
+set -eu
+
+sudo tar -xzf /tmp/uvms-deployment.tar.gz -C /opt/uvms
+
+cd /opt/uvms
+
+sudo docker compose up -d --build --remove-orphans
+
+echo "Docker containers:"
+sudo docker compose ps
+
+rm -f /tmp/uvms-deployment.tar.gz
+
+REMOTE
+
+rm -f "$ARCHIVE"
+
+echo "======================================"
+echo "       DEPLOYMENT COMPLETED"
+echo "======================================"
+
+echo "Application URL: http://${env.AZURE_VM_IP}:8080/"

@@ -1,49 +1,51 @@
+variable "location" {
+  description = "Azure deployment region"
+  type        = string
+  default     = "centralindia"
+}
+
 variable "resource_group_name" {
-  description = "Existing resource group created by azure-bootstrap.sh. Terraform manages resources inside it but not the group itself."
+  description = "Azure resource group name"
   type        = string
   default     = "uvms-rg"
 }
 
 variable "project_name" {
-  description = "Project name used to name Azure resources"
+  description = "Project resource prefix"
   type        = string
   default     = "uvms"
 }
 
 variable "vm_size" {
-  description = "Azure virtual machine size. Check availability with: az vm list-skus --location <region> --size Standard_B --output table"
+  description = "Azure virtual machine size"
   type        = string
   default     = "Standard_B2s"
 }
 
 variable "admin_username" {
-  description = "Linux administrator username for the VM"
+  description = "Linux administrator username"
   type        = string
   default     = "azureuser"
 }
 
 variable "admin_ssh_public_key" {
-  description = "SSH public key installed on the VM (the Jenkins pipeline derives it from the private key credential)"
+  description = "SSH public key for VM access"
   type        = string
+  sensitive   = true
 }
 
 variable "admin_cidr" {
-  description = "CIDR range allowed to connect to SSH (the Jenkins egress IP followed by /32)"
+  description = "Public IP allowed to SSH into the VM"
   type        = string
 
   validation {
-    condition     = can(cidrhost(var.admin_cidr, 0)) && var.admin_cidr != "0.0.0.0/0"
-    error_message = "Provide a valid CIDR range, preferably your public IP followed by /32. 0.0.0.0/0 is not allowed."
+    condition     = can(cidrhost(var.admin_cidr, 0))
+    error_message = "Provide a valid CIDR address, for example 203.94.10.20/32."
   }
 }
 
-variable "root_volume_size" {
-  description = "Azure VM OS disk size in GB"
+variable "os_disk_size_gb" {
+  description = "Azure VM operating system disk size"
   type        = number
   default     = 30
-
-  validation {
-    condition     = var.root_volume_size >= 30
-    error_message = "The Ubuntu 24.04 image needs an OS disk of at least 30 GB."
-  }
 }
