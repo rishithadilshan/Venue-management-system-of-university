@@ -51,7 +51,7 @@ pipeline {
 
                     echo "Checking required tools..."
 
-                    for tool in ssh scp curl tar; do
+                    for tool in ssh ssh-keygen scp curl tar; do
                         if ! command -v "$tool" >/dev/null 2>&1; then
                             echo "ERROR: Missing tool: $tool"
                             exit 1
@@ -109,12 +109,22 @@ pipeline {
                     string(
                         credentialsId: 'azure-subscription-id',
                         variable: 'ARM_SUBSCRIPTION_ID'
+                    ),
+                    string(
+                        credentialsId: 'uvms-tfstate-storage-account',
+                        variable: 'TF_STATE_STORAGE_ACCOUNT'
                     )
                 ]) {
                     dir("${TF_DIR}") {
                         sh '''
                             set -eu
-                            terraform init -input=false
+                            terraform init \
+                                -input=false \
+                                -backend-config="resource_group_name=uvms-tfstate-rg" \
+                                -backend-config="storage_account_name=$TF_STATE_STORAGE_ACCOUNT" \
+                                -backend-config="container_name=tfstate" \
+                                -backend-config="key=uvms.tfstate" \
+                                -backend-config="use_azuread_auth=true"
                         '''
                     }
                 }
@@ -152,10 +162,6 @@ pipeline {
                         credentialsId: 'azure-subscription-id',
                         variable: 'ARM_SUBSCRIPTION_ID'
                     ),
-                    string(
-                        credentialsId: 'uvms-azure-ssh-public-key',
-                        variable: 'SSH_PUBLIC_KEY'
-                    ),
                     sshUserPrivateKey(
                         credentialsId: 'uvms-azure-ssh-key',
                         keyFileVariable: 'SSH_KEY',
@@ -166,7 +172,7 @@ pipeline {
                         sh '''
                             set -eu
 
-                            export TF_VAR_admin_ssh_public_key="$SSH_PUBLIC_KEY"
+                            export TF_VAR_admin_ssh_public_key="$(ssh-keygen -y -f "$SSH_KEY")"
 
                             terraform plan \
                                 -input=false \
@@ -279,7 +285,7 @@ pipeline {
 
                         if curl -fsS \
                             --max-time 5 \
-                            "http://${AZURE_VM_IP}/" >/dev/null; then
+                            "http://${AZURE_VM_IP}:8080/" >/dev/null; then
 
                             echo "UVMS application is responding."
                             exit 0

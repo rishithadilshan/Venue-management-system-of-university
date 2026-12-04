@@ -14,7 +14,7 @@ The repository's root `Jenkinsfile` (CI) and `docker-compose.yml` are untouched.
 | Backend | Node 20 + Express on port 5000, reached only through nginx (`/api/` is proxied to `backend:5000`). |
 | Database | MongoDB 7 with authentication, in a named volume. Never published on the host. |
 | Azure | Resource group (bootstrap) -> VNet, subnet, NSG, static public IP, NIC, Ubuntu 24.04 VM (Terraform). |
-| Open ports | 80 from anywhere; 22 only from the Jenkins agent's public IP (/32). |
+| Open ports | 8080 from anywhere; 22 only from the Jenkins agent's public IP (/32). |
 
 Environment variables the application reads (from the source): `MONGO_URI`,
 `JWT_SECRET`, `JWT_EXPIRES_IN`, `PORT`, `CLIENT_URL`, `NODE_ENV`.
@@ -26,7 +26,7 @@ time (`~/uvms/.env`, mode 600) and never pass through GitHub, Terraform or Jenki
 ```
 deployment/
   Jenkinsfile                       CD pipeline (Jenkins job: script path deployment/Jenkinsfile)
-  docker/docker-compose.prod.yml    production stack (port 80, DB auth, health checks)
+  docker/docker-compose.prod.yml    production stack (host port 8080, DB auth, health checks)
   scripts/
     azure-bootstrap.sh              ONE-TIME, local machine: state storage, service principal, Jenkins credentials
     deploy.sh                       Jenkins agent: pack + upload release, start it over SSH
@@ -142,18 +142,29 @@ immediately - the defaults are public in the repository.
 ```bash
 # Pipeline already ran deployment/scripts/health-check.sh. Repeat by hand:
 IP=<public_ip from the job log>
-curl -i http://$IP/                                                          # 200, React app
-curl -i -X POST -H 'Content-Type: application/json' -d '{}' http://$IP/api/auth/login   # 400 -> API reachable
+curl -i http://$IP:8080/                                                          # 200, React app
+curl -i -X POST -H 'Content-Type: application/json' -d '{}' http://$IP:8080/api/auth/login   # 400 -> API reachable
 curl -i -X POST -H 'Content-Type: application/json' \
-  -d '{"email":"x@invalid.local","password":"nope"}' http://$IP/api/auth/login          # 401 -> MongoDB queried
+  -d '{"email":"x@invalid.local","password":"nope"}' http://$IP:8080/api/auth/login          # 401 -> MongoDB queried
 nc -vz -w 3 $IP 27017; nc -vz -w 3 $IP 5000                                  # must FAIL (not exposed)
 ```
 
 Redeploy check: run the job again without code changes. The plan must show
 "No changes" and Terraform Apply is skipped.
 
-Terraform by hand (optional): `cd deployment/terraform`, `terraform init` with the same
-`-backend-config` flags as the Jenkinsfile, then `terraform validate`/`plan`.
+Terraform by hand (optional): `cd deployment/terraform`, set the `ARM_*` service
+principal environment variables and `TF_STATE_STORAGE_ACCOUNT`, then initialize the
+remote backend with the same settings as Jenkins:
+
+```bash
+terraform init \
+  -backend-config="resource_group_name=uvms-tfstate-rg" \
+  -backend-config="storage_account_name=$TF_STATE_STORAGE_ACCOUNT" \
+  -backend-config="container_name=tfstate" \
+  -backend-config="key=uvms.tfstate" \
+  -backend-config="use_azuread_auth=true"
+terraform validate
+```
 
 ## 6. Credential rotation and revocation
 
