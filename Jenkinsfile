@@ -101,7 +101,7 @@ pipeline {
 
             echo "Triggering deployment for build-${env.BUILD_NUMBER}"
 
-            build job: 'uvms-cd',
+            build job: 'uvms-cd-auto',
                 parameters: [
                     string(
                         name: 'IMAGE_TAG',
@@ -115,4 +115,3 @@ pipeline {
             echo 'UVMS CI pipeline failed. Check the Console Output.'
         }
     }
-}

@@ -1,0 +1,133 @@
+---
+- name: Deploy UVMS to Azure
+  hosts: azure
+  gather_facts: false
+
+  vars:
+    remote_dir: /opt/uvms
+    dockerhub_user: "{{ lookup('env', 'DOCKERHUB_USER') }}"
+    dockerhub_token: "{{ lookup('env', 'DOCKERHUB_TOKEN') }}"
+    image_tag: "{{ lookup('env', 'IMAGE_TAG') }}"
+    jwt_secret: "{{ lookup('env', 'JWT_SECRET') }}"
+
+  tasks:
+
+    - name: Validate deployment variables
+      ansible.builtin.assert:
+        that:
+          - dockerhub_user | length > 0
+          - dockerhub_token | length > 0
+          - image_tag is match('^build-[0-9]+$')
+          - jwt_secret is match('^[A-Za-z0-9._~+/=-]+$')
+      no_log: true
+
+    - name: Verify Docker installation
+      ansible.builtin.command:
+        cmd: docker --version
+      changed_when: false
+
+    - name: Verify Docker Compose
+      ansible.builtin.command:
+        cmd: docker compose version
+      changed_when: false
+
+    - name: Create deployment directory
+      ansible.builtin.file:
+        path: "{{ remote_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy production Docker Compose file
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deployment/docker-compose.prod.yml"
+        dest: "{{ remote_dir }}/docker-compose.prod.yml"
+        mode: '0644'
+
+    - name: Create production environment file
+      ansible.builtin.copy:
+        dest: "{{ remote_dir }}/.env"
+        mode: '0600'
+        content: |
+          DOCKERHUB_USER={{ dockerhub_user }}
+          IMAGE_TAG={{ image_tag }}
+          JWT_SECRET={{ jwt_secret }}
+      no_log: true
+
+    - name: Validate Docker Compose configuration
+      ansible.builtin.command:
+        cmd: >
+          docker compose --env-file .env
+          -f docker-compose.prod.yml config --quiet
+        chdir: "{{ remote_dir }}"
+      changed_when: false
+      no_log: true
+
+    - name: Create temporary Docker credential directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: uvms-docker-
+      register: docker_config
+
+    - name: Deploy Docker images
+      environment:
+        DOCKER_CONFIG: "{{ docker_config.path }}"
+
+      block:
+
+        - name: Login to Docker Hub
+          ansible.builtin.command:
+            argv:
+              - docker
+              - login
+              - --username
+              - "{{ dockerhub_user }}"
+              - --password-stdin
+            stdin: "{{ dockerhub_token }}"
+          no_log: true
+
+        - name: Pull Docker images
+          ansible.builtin.command:
+            cmd: >
+              docker compose --env-file .env
+              -f docker-compose.prod.yml pull
+            chdir: "{{ remote_dir }}"
+
+        - name: Start UVMS containers
+          ansible.builtin.command:
+            cmd: >
+              docker compose --env-file .env
+              -f docker-compose.prod.yml up -d
+            chdir: "{{ remote_dir }}"
+
+      always:
+
+        - name: Remove temporary Docker credentials
+          ansible.builtin.file:
+            path: "{{ docker_config.path }}"
+            state: absent
+
+    - name: Check running containers
+      ansible.builtin.command:
+        cmd: >
+          docker compose --env-file .env
+          -f docker-compose.prod.yml ps
+        chdir: "{{ remote_dir }}"
+      register: containers
+      changed_when: false
+
+    - name: Display running containers
+      ansible.builtin.debug:
+        var: containers.stdout_lines
+
+    - name: Verify application availability
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/
+        status_code: 200
+      register: frontend
+      retries: 12
+      delay: 5
+      until: frontend.status | default(0) == 200
+
+    - name: Display deployment result
+      ansible.builtin.debug:
+        msg: "UVMS deployment completed successfully."
