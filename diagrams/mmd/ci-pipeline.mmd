@@ -1,0 +1,31 @@
+flowchart TD
+    A[Developer] --> B[Git commit and push]
+    B --> C[GitHub repository]
+    C -->|Poll SCM every 2 minutes| D[Jenkins CI - uvms-ci-auto]
+    D --> E[Checkout source code]
+    E --> F[Ansible CI playbook]
+    F --> G[Verify rootless Docker]
+    G --> H[Build frontend image]
+    H --> I[Build backend image]
+    I --> J[Build custom database image]
+    J --> K[Check backend JavaScript syntax]
+    K --> L{Builds and checks passed?}
+    L -->|No| M[CI failure - stop]
+    L -->|Yes| N[Tag all three images with build-N]
+    N --> O[Authenticate and push to Docker Hub]
+    O --> P{All pushes successful?}
+    P -->|No| M
+    P -->|Yes| Q[Trigger Jenkins CD with IMAGE_TAG]
+
+    classDef git fill:#24292e,color:#fff,stroke:#24292e
+    classDef jenkins fill:#D33833,color:#fff,stroke:#A52222
+    classDef ansible fill:#333333,color:#fff,stroke:#111111
+    classDef docker fill:#2496ED,color:#fff,stroke:#1673BB
+    classDef success fill:#DCFCE7,color:#14532D,stroke:#16A34A
+    classDef failure fill:#FEE2E2,color:#7F1D1D,stroke:#DC2626
+    class C git
+    class D,Q jenkins
+    class F ansible
+    class H,I,J,N,O docker
+    class M failure
+    class L,P success

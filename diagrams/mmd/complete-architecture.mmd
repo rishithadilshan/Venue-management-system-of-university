@@ -1,0 +1,66 @@
+flowchart TD
+    DEV[Developer] -->|Git push| GIT[GitHub repository]
+    subgraph NCC[NCC computer - Jenkins environment]
+        JC[Jenkins controller]
+        AG[Rootless Docker agent]
+        subgraph CI[Continuous Integration]
+            AC[Ansible CI playbook]
+            FE[Build frontend image]
+            BE[Build backend image]
+            DB[Build custom MongoDB image]
+            TEST[Backend syntax check]
+            PUSH[Tag and push images]
+            AC --> FE --> BE --> DB --> TEST --> PUSH
+        end
+        subgraph CD[Continuous Deployment]
+            JCD[Jenkins CD pipeline]
+            ADC[Ansible CD playbook]
+            JCD --> ADC
+        end
+        JC --> AG --> AC
+    end
+    subgraph HUB[Docker Hub container registry]
+        HF[uvms-frontend]
+        HB[uvms-backend]
+        HD[uvms-database]
+    end
+    TF[Terraform - Infrastructure as Code]
+    subgraph CLOUD[Microsoft Azure cloud]
+        VM[Azure Linux virtual machine]
+        subgraph COMPOSE[Docker Compose environment]
+            FC[Frontend container]
+            BC[Backend container]
+            MC[MongoDB container]
+            VOL[(Persistent MongoDB volume)]
+            FC -->|API requests| BC
+            BC -->|Database queries| MC
+            MC --> VOL
+        end
+        VM --> COMPOSE
+    end
+    USER[Application users] -->|Web browser| FC
+    JC -->|Poll SCM| GIT
+    PUSH --> HF
+    PUSH --> HB
+    PUSH --> HD
+    PUSH -->|Successful publish and IMAGE_TAG| JCD
+    ADC -->|SSH deployment| VM
+    TF -->|Provision infrastructure| VM
+    HF -->|Image pull| FC
+    HB -->|Image pull| BC
+    HD -->|Image pull| MC
+
+    classDef git fill:#24292e,color:#fff,stroke:#24292e
+    classDef jenkins fill:#D33833,color:#fff,stroke:#A52222
+    classDef ansible fill:#333333,color:#fff,stroke:#111111
+    classDef docker fill:#2496ED,color:#fff,stroke:#1673BB
+    classDef azure fill:#0078D4,color:#fff,stroke:#005A9E
+    classDef terraform fill:#7B42BC,color:#fff,stroke:#5C2C91
+    classDef mongo fill:#00684A,color:#fff,stroke:#004B35
+    class GIT git
+    class JC,AG,JCD jenkins
+    class AC,ADC ansible
+    class FE,BE,DB,PUSH,HF,HB,HD,FC,BC docker
+    class VM azure
+    class TF terraform
+    class MC,VOL mongo

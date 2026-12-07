@@ -1,0 +1,33 @@
+flowchart TD
+    A[Successful Jenkins CI] -->|IMAGE_TAG| B[Jenkins CD - uvms-cd-auto]
+    B --> C[Checkout deployment configuration]
+    C --> D[Validate IMAGE_TAG and Ansible environment]
+    D --> E[Ansible connectivity test]
+    E --> F[Ansible CD playbook]
+    F -->|SSH| G[Azure Linux VM]
+    G --> H[Verify Docker and Docker Compose]
+    H --> I[Copy production Compose file]
+    I --> J[Configure deployment environment]
+    J --> K[Authenticate to Docker Hub]
+    K --> L[Pull frontend, backend and database images]
+    L --> M[Deploy containers using Docker Compose]
+    M --> N[Verify frontend availability]
+    N --> O{Deployment checks passed?}
+    O -->|Yes| P[Live UVMS application]
+    O -->|No| Q[Deployment failure]
+    M -.-> R[(Persistent MongoDB volume)]
+
+    classDef jenkins fill:#D33833,color:#fff,stroke:#A52222
+    classDef ansible fill:#333333,color:#fff,stroke:#111111
+    classDef azure fill:#0078D4,color:#fff,stroke:#005A9E
+    classDef docker fill:#2496ED,color:#fff,stroke:#1673BB
+    classDef mongo fill:#00684A,color:#fff,stroke:#004B35
+    classDef success fill:#DCFCE7,color:#14532D,stroke:#16A34A
+    classDef failure fill:#FEE2E2,color:#7F1D1D,stroke:#DC2626
+    class A,B jenkins
+    class E,F ansible
+    class G azure
+    class H,K,L,M docker
+    class R mongo
+    class P success
+    class Q failure
