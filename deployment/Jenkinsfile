@@ -1,5 +1,4 @@
 pipeline {
-
     agent {
         label 'rootless-docker'
     }
@@ -12,41 +11,28 @@ pipeline {
         )
     }
 
-    environment {
-        VM_HOST = '172.198.59.91'
-        REMOTE_DIR = '/opt/uvms'
-    }
-
     options {
         timestamps()
         disableConcurrentBuilds()
+        skipDefaultCheckout(true)
     }
 
     stages {
 
-        // ==========================================
-        // 1. CHECKOUT
-        // ==========================================
-
         stage('Checkout') {
             steps {
-                echo 'Checking out deployment source code...'
                 checkout scm
             }
         }
-
-        // ==========================================
-        // 2. VALIDATE PARAMETERS
-        // ==========================================
 
         stage('Validate Parameters') {
             steps {
                 script {
                     if (!params.IMAGE_TAG?.trim()) {
-                        error 'IMAGE_TAG is missing!'
+                        error 'IMAGE_TAG is missing! Run CI first.'
                     }
 
-                    if (!(params.IMAGE_TAG ==~ /[A-Za-z0-9_.-]+/)) {
+                    if (!(params.IMAGE_TAG ==~ /build-[0-9]+/)) {
                         error 'Invalid IMAGE_TAG format!'
                     }
                 }
@@ -55,30 +41,25 @@ pipeline {
             }
         }
 
-        // ==========================================
-        // 3. CHECK JENKINS ENVIRONMENT
-        // ==========================================
-
-        stage('Check Jenkins Environment') {
+        stage('Check Ansible Environment') {
             steps {
                 sh '''
-                    echo "Checking Jenkins environment..."
+                    set -eu
 
-                    whoami
-                    ssh -V
-                    command -v scp
-                    docker --version
+                    /usr/bin/ansible --version
+
+                    test -f ansible/inventory/azure.ini
+                    test -f ansible/playbooks/cd.yml
+
+                    /usr/bin/ansible-playbook \
+                      -i ansible/inventory/azure.ini \
+                      ansible/playbooks/cd.yml --syntax-check
                 '''
             }
         }
 
-        // ==========================================
-        // 4. DEPLOY TO AZURE VM
-        // ==========================================
-
-        stage('Deploy to Azure VM') {
+        stage('Deploy with Ansible') {
             steps {
-
                 withEnv(["IMAGE_TAG=${params.IMAGE_TAG}"]) {
 
                     withCredentials([
@@ -102,119 +83,41 @@ pipeline {
 
                     ]) {
 
-                        sh '''#!/usr/bin/env bash
-
-                            set -euo pipefail
+                        sh '''
                             set +x
+                            set -eu
 
-                            echo "Connecting to Azure VM..."
+                            echo "Testing Azure connection..."
 
-                            ssh -i "$SSH_KEY" \
-                                -o BatchMode=yes \
-                                -o StrictHostKeyChecking=accept-new \
-                                "$SSH_USER@$VM_HOST" \
-                                "mkdir -p $REMOTE_DIR"
+                            /usr/bin/ansible \
+                              -i ansible/inventory/azure.ini \
+                              azure \
+                              --user "$SSH_USER" \
+                              --private-key "$SSH_KEY" \
+                              -m ping
 
-                            echo "Transferring Docker Compose file..."
+                            echo "Deploying with Ansible..."
 
-                            scp -i "$SSH_KEY" \
-                                -o BatchMode=yes \
-                                -o StrictHostKeyChecking=accept-new \
-                                deployment/docker-compose.prod.yml \
-                                "$SSH_USER@$VM_HOST:$REMOTE_DIR/docker-compose.prod.yml"
-
-                            echo "Creating production environment file..."
-
-                            printf 'DOCKERHUB_USER=%s\\nIMAGE_TAG=%s\\nJWT_SECRET=%s\\n' \
-                                "$DOCKERHUB_USER" \
-                                "$IMAGE_TAG" \
-                                "$JWT_SECRET" |
-                            ssh -i "$SSH_KEY" \
-                                -o BatchMode=yes \
-                                -o StrictHostKeyChecking=accept-new \
-                                "$SSH_USER@$VM_HOST" \
-                                "umask 077 && cat > $REMOTE_DIR/.env"
-
-                            echo "Checking production environment file..."
-
-                            ssh -i "$SSH_KEY" \
-                                -o BatchMode=yes \
-                                -o StrictHostKeyChecking=accept-new \
-                                "$SSH_USER@$VM_HOST" \
-                                "test -s $REMOTE_DIR/.env && grep -q '^DOCKERHUB_USER=' $REMOTE_DIR/.env && grep -q '^IMAGE_TAG=' $REMOTE_DIR/.env && grep -q '^JWT_SECRET=' $REMOTE_DIR/.env"
-
-                            echo "Logging into Docker Hub and deploying..."
-
-                            printf '%s' "$DOCKERHUB_TOKEN" |
-                            ssh -i "$SSH_KEY" \
-                                -o BatchMode=yes \
-                                -o StrictHostKeyChecking=accept-new \
-                                "$SSH_USER@$VM_HOST" \
-                                "set -e; trap 'docker logout >/dev/null 2>&1 || true' EXIT; docker login --username '$DOCKERHUB_USER' --password-stdin; cd '$REMOTE_DIR'; docker compose --env-file .env -f docker-compose.prod.yml pull; docker compose --env-file .env -f docker-compose.prod.yml up -d --remove-orphans"
-
-                            echo "Deployment commands completed."
+                            /usr/bin/ansible-playbook \
+                              -i ansible/inventory/azure.ini \
+                              --user "$SSH_USER" \
+                              --private-key "$SSH_KEY" \
+                              ansible/playbooks/cd.yml
                         '''
                     }
                 }
             }
         }
-
-        // ==========================================
-        // 5. VERIFY DEPLOYMENT
-        // ==========================================
-
-        stage('Verify Deployment') {
-            steps {
-
-                withCredentials([
-
-                    sshUserPrivateKey(
-                        credentialsId: 'azure-vm-ssh',
-                        keyFileVariable: 'SSH_KEY',
-                        usernameVariable: 'SSH_USER'
-                    )
-
-                ]) {
-
-                    sh '''
-                        set -eu
-
-                        echo "Checking running containers..."
-
-                        ssh -i "$SSH_KEY" \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=accept-new \
-                            "$SSH_USER@$VM_HOST" \
-                            "docker compose --env-file $REMOTE_DIR/.env -f $REMOTE_DIR/docker-compose.prod.yml ps"
-
-                        echo "Checking frontend availability..."
-
-                        ssh -i "$SSH_KEY" \
-                            -o BatchMode=yes \
-                            -o StrictHostKeyChecking=accept-new \
-                            "$SSH_USER@$VM_HOST" \
-                            "curl -fsS --retry 10 --retry-connrefused --retry-delay 3 http://127.0.0.1:8080/ >/dev/null"
-
-                        echo "UVMS deployment verification successful!"
-                    '''
-                }
-            }
-        }
     }
 
-    // ==========================================
-    // 6. PIPELINE RESULT
-    // ==========================================
-
     post {
-
         success {
             echo 'UVMS CD pipeline completed successfully!'
             echo 'Application URL: http://172.198.59.91:8080'
         }
 
         failure {
-            echo 'CD pipeline failed. Check the Jenkins console output.'
+            echo 'UVMS CD pipeline failed.'
         }
     }
 }
