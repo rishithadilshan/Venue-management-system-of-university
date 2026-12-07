@@ -2,10 +2,11 @@
 
 services:
   mongo:
-    image: mongo:7
-    restart: unless-stopped
-    volumes:
-      - mongo-data:/data/db
+  build: ./database
+  image: uvms-database:local
+  restart: unless-stopped
+  volumes:
+    - mongo-data:/data/db
     
 
   backend:

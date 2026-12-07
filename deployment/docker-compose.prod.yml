@@ -1,6 +1,6 @@
 services:
   mongo:
-    image: mongo:7
+    image: ${DOCKERHUB_USER}/uvms-database:${IMAGE_TAG}
     container_name: uvms-mongo
     restart: always
     volumes:

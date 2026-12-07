@@ -1,7 +1,7 @@
 services:
 
   mongo:
-    image: mongo:7
+    image: ${DOCKERHUB_USER:?Set DOCKERHUB_USER}/uvms-database:${IMAGE_TAG:?Set IMAGE_TAG}
     restart: unless-stopped
     volumes:
       - mongo-data:/data/db
