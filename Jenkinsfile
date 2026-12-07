@@ -5,6 +5,9 @@ pipeline {
         disableConcurrentBuilds()
         skipDefaultCheckout(true)
     }
+    triggers {
+        pollSCM('H/2 * * * *')
+    }
 
     stages {
 
