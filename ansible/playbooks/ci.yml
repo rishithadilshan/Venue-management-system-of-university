@@ -1,0 +1,53 @@
+---
+- name: UVMS Continuous Integration
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    project_dir: "{{ playbook_dir }}/../.."
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+  tasks:
+
+    - name: Verify Rootless Docker
+      ansible.builtin.command:
+        cmd: /usr/bin/docker --context rootless info
+      register: docker_info
+      changed_when: false
+      failed_when: >
+        docker_info.rc != 0 or
+        'rootless' not in docker_info.stdout
+
+    - name: Build frontend Docker image
+      ansible.builtin.command:
+        cmd: >
+          /usr/bin/docker --context rootless build
+          -t uvms-frontend:ci ./frontend
+        chdir: "{{ project_dir }}"
+
+    - name: Build backend Docker image
+      ansible.builtin.command:
+        cmd: >
+          /usr/bin/docker --context rootless build
+          -t uvms-backend:ci ./backend
+        chdir: "{{ project_dir }}"
+
+    - name: Build custom database Docker image
+      ansible.builtin.command:
+        cmd: >
+          /usr/bin/docker --context rootless build
+          -t uvms-database:ci ./database
+        chdir: "{{ project_dir }}"
+
+    - name: Check backend JavaScript syntax
+      ansible.builtin.command:
+        cmd: >
+          /usr/bin/docker --context rootless run
+          --rm --entrypoint node
+          uvms-backend:ci --check server.js
+      changed_when: false
+
+    - name: Display CI result
+      ansible.builtin.debug:
+        msg: "All three UVMS Docker images built successfully."

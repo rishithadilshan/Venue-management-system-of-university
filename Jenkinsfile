@@ -8,63 +8,33 @@ pipeline {
 
     stages {
 
-        // STAGE 1: Checkout source code from GitHub
+        // STAGE 1: Checkout source code
         stage('Checkout') {
             steps {
                 checkout scm
             }
         }
 
-        // STAGE 2: Verify Rootless Docker
-        stage('Verify Rootless Docker') {
+        // Build and check Docker images using Ansible
+        stage('Ansible CI') {
             steps {
                 sh '''
                     set -eu
 
-                    /usr/bin/docker --context rootless info \
-                      --format '{{json .SecurityOptions}}' | grep 'name=rootless'
+                    /usr/bin/ansible-playbook --version
+
+                    /usr/bin/ansible-playbook \
+                    -i localhost, \
+                    ansible/playbooks/ci.yml --syntax-check
+
+                    /usr/bin/ansible-playbook \
+                    -i localhost, \
+                    ansible/playbooks/ci.yml
                 '''
             }
         }
 
-        // STAGE 3: Build frontend Docker image
-        stage('Build Frontend') {
-            steps {
-                sh '''
-                    set -eu
-
-                    /usr/bin/docker --context rootless build \
-                      -t uvms-frontend:ci ./frontend
-                '''
-            }
-        }
-
-        // STAGE 4: Build backend Docker image
-        stage('Build Backend') {
-            steps {
-                sh '''
-                    set -eu
-
-                    /usr/bin/docker --context rootless build \
-                      -t uvms-backend:ci ./backend
-                '''
-            }
-        }
-
-        // STAGE 5: Check backend JavaScript syntax
-        stage('Check Backend') {
-            steps {
-                sh '''
-                    set -eu
-
-                    /usr/bin/docker --context rootless run --rm \
-                      --entrypoint node \
-                      uvms-backend:ci --check server.js
-                '''
-            }
-        }
-
-        // STAGE 6: Login and push images to Docker Hub
+        // STAGE 7: Push all three images to Docker Hub
         stage('Push to Docker Hub') {
             steps {
                 withCredentials([
@@ -78,39 +48,44 @@ pipeline {
                         set +x
                         set -eu
 
-                        # Use the Rootless Docker socket directly.
-                        # This avoids losing the rootless context when
-                        # DOCKER_CONFIG points to a temporary directory.
+                        # Configure rootless Docker
                         unset DOCKER_CONTEXT
                         export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
 
-                        # Keep Docker Hub login credentials temporary.
+                        # Temporary Docker credentials
                         export DOCKER_CONFIG="$(mktemp -d)"
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        # Verify that Docker is running in rootless mode.
+                        # Verify rootless Docker
                         /usr/bin/docker info \
                           --format '{{json .SecurityOptions}}' | grep -q 'name=rootless'
 
-                        # Authenticate with Docker Hub.
+                        # Login to Docker Hub
                         printf '%s' "$DOCKERHUB_TOKEN" | \
                           /usr/bin/docker login \
                           --username "$DOCKERHUB_USER" \
                           --password-stdin
 
-                        # Use the Jenkins build number as the image tag.
+                        # Define Docker image tags
                         FRONTEND="$DOCKERHUB_USER/uvms-frontend:build-$BUILD_NUMBER"
                         BACKEND="$DOCKERHUB_USER/uvms-backend:build-$BUILD_NUMBER"
+                        DATABASE="$DOCKERHUB_USER/uvms-database:build-$BUILD_NUMBER"
 
-                        # Tag the images.
+                        # Tag all three images
                         /usr/bin/docker tag uvms-frontend:ci "$FRONTEND"
                         /usr/bin/docker tag uvms-backend:ci "$BACKEND"
+                        /usr/bin/docker tag uvms-database:ci "$DATABASE"
 
-                        # Push the images to Docker Hub.
+                        # Push frontend
                         /usr/bin/docker push "$FRONTEND"
+
+                        # Push backend
                         /usr/bin/docker push "$BACKEND"
 
-                        echo "Both Docker images were pushed successfully."
+                        # Push database
+                        /usr/bin/docker push "$DATABASE"
+
+                        echo "All three Docker images were pushed successfully."
                     '''
                 }
             }
@@ -118,23 +93,23 @@ pipeline {
     }
 
     post {
-    success {
-        echo 'UVMS CI pipeline completed successfully!'
+        success {
+            echo 'UVMS CI pipeline completed successfully!'
 
-        echo "Triggering deployment for build-${env.BUILD_NUMBER}"
+            echo "Triggering deployment for build-${env.BUILD_NUMBER}"
 
-        build job: 'uvms-cd',
-            parameters: [
-                string(
-                    name: 'IMAGE_TAG',
-                    value: "build-${env.BUILD_NUMBER}"
-                )
-            ],
-            wait: false
-    }
+            build job: 'uvms-cd',
+                parameters: [
+                    string(
+                        name: 'IMAGE_TAG',
+                        value: "build-${env.BUILD_NUMBER}"
+                    )
+                ],
+                wait: false
+        }
 
-    failure {
-        echo 'UVMS CI pipeline failed. Check the Console Output.'
-    }
+        failure {
+            echo 'UVMS CI pipeline failed. Check the Console Output.'
+        }
     }
 }
